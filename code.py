@@ -17,6 +17,7 @@ import socketpool
 import wifi
 from digitalio import DigitalInOut, Direction
 
+import adafruit_connection_manager
 import adafruit_requests
 import feed
 from screen import Screen, splash
@@ -26,6 +27,9 @@ BIT_DEPTH = 3                            # low = more RAM free for HTTPS
 ALERTS_EVERY = 20_000                    # ms (check your API's rate limit)
 THREATS_EVERY = 10_000
 STALE_AFTER = 90_000                     # older data is shown as NO DATA
+NET_TIMEOUT = 7                          # s per network step (the library tries twice)
+MAX_DOWNLOAD = 15_000                    # ms, give up on a response that trickles in
+FETCH_GAP = 5_000                        # ms of free scrolling between downloads
 RESET_AFTER = 600_000                    # reboot after this long without any data
 SCROLL_STEP = 90                         # ms per pixel: higher = slower
 SCROLL_HOLD = 4_000                      # ms a long line stands still before scrolling
@@ -80,7 +84,41 @@ display = framebufferio.FramebufferDisplay(matrix, auto_refresh=False, rotation=
 screen = Screen(SCROLL_HOLD // SCROLL_STEP)
 
 # ---------------- network ----------------
+pool = socketpool.SocketPool(wifi.radio)
 session = None
+next_step = 0
+
+
+def tick():
+    """Scroll one pixel if it is time to."""
+    global next_step
+    t = now()
+    if t >= next_step:
+        next_step = t + SCROLL_STEP
+        screen.step()
+        display.refresh()
+
+
+def chunks(response):
+    """Response body in pieces; the text keeps scrolling while they arrive."""
+    began = now()
+    for chunk in response.iter_content(512):
+        if now() - began > MAX_DOWNLOAD:
+            raise RuntimeError("download too slow")
+        yield chunk
+        tick()
+
+
+def drop_connections(response):
+    """A half-read or stalled connection must not be reused."""
+    if session is None:
+        return
+    try:
+        if response is not None:
+            response.close()             # release it first, or the library gets stuck
+        adafruit_connection_manager.connection_manager_close_all(pool)
+    except Exception as e:
+        print("close error:", repr(e))
 
 
 def get_session():
@@ -95,7 +133,7 @@ def get_session():
                 ctx.load_verify_locations(cadata=f.read())
         except OSError:
             print("No", API_CA, "- using built-in certificates")
-        session = adafruit_requests.Session(socketpool.SocketPool(wifi.radio), ctx)
+        session = adafruit_requests.Session(pool, ctx)
     return session
 
 
@@ -105,21 +143,18 @@ def fetch(name, reader):
     gc.collect()
     r = None
     try:
-        r = get_session().get(API_URL + "/" + name, stream=True, headers=HEADERS, timeout=10)
+        r = get_session().get(API_URL + "/" + name, stream=True, headers=HEADERS, timeout=NET_TIMEOUT)
         if r.status_code != 200:
             raise RuntimeError("HTTP %d" % r.status_code)
-        result = reader(r.iter_content(1024))
+        result = reader(chunks(r))
+        r.close()
         print(name, result, "%d ms, %d bytes free" % (now() - began, gc.mem_free()))
         return result
     except Exception as e:               # stay alive; the screen goes to NO DATA
-        print(name, "error:", repr(e))
+        print(name, "error:", repr(e), "after %d ms" % (now() - began))
+        drop_connections(r)
         return None
     finally:
-        if r is not None:
-            try:
-                r.close()
-            except Exception:
-                pass
         gc.collect()
 
 
@@ -128,7 +163,6 @@ alerts = threats = None
 alerts_at = threats_at = None            # time of the last good answer
 next_alerts = next_threats = 0
 last_good = now()
-next_step = 0
 
 
 def draw():
@@ -162,6 +196,7 @@ while True:
             alerts, alerts_at = got, now()
             last_good = alerts_at
         next_alerts = now() + ALERTS_EVERY
+        next_threats = max(next_threats, now() + FETCH_GAP)
         draw()
     elif t >= next_threats:
         got = fetch("threats", feed.read_threats)
@@ -169,11 +204,9 @@ while True:
             threats, threats_at = got, now()
             last_good = threats_at
         next_threats = now() + THREATS_EVERY
+        next_alerts = max(next_alerts, now() + FETCH_GAP)
         draw()
     if now() - last_good > RESET_AFTER:
         microcontroller.reset()
-    if t >= next_step:
-        next_step = t + SCROLL_STEP
-        screen.step()
-        display.refresh()
+    tick()
     time.sleep(0.005)

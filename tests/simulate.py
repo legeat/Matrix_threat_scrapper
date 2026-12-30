@@ -33,6 +33,10 @@ def render(g, img):
 os.environ.update(API_URL="https://api.example/v1", API_CREDIT="YOUR API NAME")
 clock = [0]
 display = MagicMock()
+longest = [0, 0]             # longest time without a refresh, last refresh
+def refresh():
+    longest[0] = max(longest[0], clock[0] - longest[1]); longest[1] = clock[0]
+display.refresh = refresh
 def snap(name):
     img = Image.new("RGB", (64, 32)); render(display.root_group, img)
     big = Image.new("RGB", (640, 320), (12, 12, 12)); d = ImageDraw.Draw(big)
@@ -50,16 +54,18 @@ online = [True]
 class Resp:
     status_code = 200
     def __init__(s, b): s.b = b
-    def iter_content(s, n): return (s.b[i:i + n] for i in range(0, len(s.b), n))
+    def iter_content(s, n): return (s.b[i:i + n] for i in range(0, len(s.b), n) if not clock.__setitem__(0, clock[0] + 200))
     def close(s): pass
 class Session:
     def __init__(s, *a): pass
     def get(s, url, **k):
         clock[0] += 1500
-        if not online[0]: raise OSError("offline")
+        if not online[0]:
+            clock[0] += 2 * k["timeout"] * 1000 - 1500      # stalls, retried once
+            raise OSError("offline")
         return Resp(json.dumps(feeds[url.split("/")[-1]], ensure_ascii=False).encode())
 
-for m in ("board", "framebufferio", "microcontroller", "rgbmatrix", "socketpool", "wifi", "digitalio"):
+for m in ("board", "framebufferio", "microcontroller", "rgbmatrix", "socketpool", "wifi", "digitalio", "adafruit_connection_manager"):
     sys.modules[m] = MagicMock()
 sys.modules["framebufferio"].FramebufferDisplay = lambda *a, **k: display
 sys.modules["displayio"] = types.SimpleNamespace(Bitmap=Bitmap, Palette=Palette, TileGrid=TileGrid, Group=Group, release_displays=lambda: None)
@@ -86,5 +92,6 @@ try:
     with contextlib.redirect_stdout(log):
         exec(compile(open(os.path.join(ROOT, "code.py")).read(), "code.py", "exec"), {"__name__": "__main__"})
 except Reset:
+    print("longest freeze while the API stalls: %.1f s" % (longest[0] / 1000))
     print("rebooted after", clock[0] // 1000, "s offline as designed; snapshots left:", len(steps))
 print("\n".join(log.getvalue().splitlines()[:4]))

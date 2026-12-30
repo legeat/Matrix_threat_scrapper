@@ -78,7 +78,8 @@ then copy the resulting `api_ca.pem` to `CIRCUITPY`:
 | Drone icons | One per drone: red = Kyiv, amber = oblast. Above ten, eight icons and `+N` |
 | Grey heading, or `NO DATA`, `NO ALERT DATA`, `NO THREAT DATA` | Nothing fresh for 90 seconds. **Not an all-clear** |
 
-Long lines scroll, and freeze briefly while data downloads.
+Long lines scroll. They pause while the Pico connects, normally for a moment and for up to
+about 25 seconds if the connection stalls or Wi-Fi drops. During that pause the screen can't show `NO DATA`.
 
 ## Adjusting it
 | Setting | File | Effect |
