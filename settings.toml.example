@@ -1,0 +1,10 @@
+# Copy to the Pico as settings.toml. Never commit the real one.
+CIRCUITPY_WIFI_SSID = "your-wifi"
+CIRCUITPY_WIFI_PASSWORD = "your-password"
+
+# Folder that holds the "alerts" and "threats" endpoints (see README)
+API_URL = "https://api.example.com/v1"
+API_CREDIT = "API NAME"      # shown at boot, up to 16 characters
+API_CA = "/api_ca.pem"       # only needed if the Pico rejects the certificate
+
+ROTATION = 0                 # 180 flips the picture
